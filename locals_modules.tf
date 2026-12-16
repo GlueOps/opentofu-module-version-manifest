@@ -1,10 +1,11 @@
-# Module facts, resolved at apply time from .terraform/modules/.
+# Module facts, read at plan time from the modules directory of OpenTofu's data
+# directory (.terraform/modules/ unless TF_DATA_DIR says otherwise).
 #
-# modules.json records Key / Source / Version / Dir. Source is stored verbatim as
-# written in configuration (so `?ref=main` stays the literal string "main") and
-# Version is populated for registry modules only -- it is nil for git and local
-# sources. Nothing OpenTofu writes records a resolved commit, so the SHA is read
-# out of the git checkout that go-getter leaves under .terraform/modules/.
+# modules.json records Key / Source / Version / Dir. Source keeps the ref as
+# declared (so `?ref=main` stays the literal string "main") and Version is
+# populated for registry modules only -- it is nil for git and local sources.
+# Nothing OpenTofu writes records a resolved commit, so the SHA is read out of
+# the git checkout that go-getter leaves in the modules directory.
 #
 # Every fileexists() call here is wrapped in try(). fileexists throws -- it does
 # not return false -- when a path component is a regular file rather than a
@@ -13,31 +14,40 @@
 # aborts the entire consuming configuration.
 
 locals {
-  modules_json_path = "${path.root}/.terraform/modules/modules.json"
+  # TF_DATA_DIR moves the data directory and cannot be read from configuration.
+  # A module fetched from git or a registry is installed at
+  # <data dir>/modules/<key>, so its own path locates the directory. A module
+  # sourced by local path is not installed there, which leaves the default
+  # location as the only guess.
+  modules_dir_candidates = ["${path.module}/..", "${path.root}/.terraform/modules"]
 
-  modules_raw = try(fileexists(local.modules_json_path), false) ? try(
-    jsondecode(file(local.modules_json_path)).Modules, []
+  modules_dir = try([
+    for d in local.modules_dir_candidates : d if try(fileexists("${d}/modules.json"), false)
+  ][0], "")
+
+  modules_raw = local.modules_dir != "" ? try(
+    jsondecode(file("${local.modules_dir}/modules.json")).Modules, []
   ) : []
 
   # The root module appears as a record with an empty Key; it is not a dependency.
+  # Dir is relative to the root module, except under an absolute TF_DATA_DIR,
+  # where OpenTofu records it as an absolute path.
   mods = {
     for m in local.modules_raw : m.Key => {
       source  = try(m.Source, "")
-      dir     = try(m.Dir, "")
+      dir     = startswith(try(m.Dir, ""), "/") ? m.Dir : "${path.root}/${try(m.Dir, "")}"
       version = try(m.Version, "")
     } if try(m.Key, "") != ""
   }
 
-  # Classification order matters: local and git sources are checked before the
-  # registry patterns, which are the loosest. OpenTofu rewrites an absolute local
-  # path to a file:// URL, so that form is a local module too.
+  # modules.json holds sources already normalised: every git form, shorthand
+  # included, starts with `git::`, an absolute local path is a file:// URL, and
+  # only registry modules carry a Version.
   source_type = {
     for k, m in local.mods : k => (
-      startswith(m.source, "./") || startswith(m.source, "../") || startswith(m.source, "/") || startswith(m.source, "file://") ? "local" :
-      startswith(m.source, "git::") || startswith(m.source, "git@") || startswith(m.source, "github.com/") || startswith(m.source, "bitbucket.org/") || strcontains(m.source, ".git") ? "git" :
+      startswith(m.source, "./") || startswith(m.source, "../") || startswith(m.source, "file://") ? "local" :
+      startswith(m.source, "git::") ? "git" :
       m.version != "" ? "registry" :
-      can(regex("^[0-9A-Za-z._-]+/[0-9A-Za-z._-]+/[0-9A-Za-z._-]+$", m.source)) ? "registry" :
-      can(regex("^[0-9A-Za-z._-]+\\.[0-9A-Za-z._-]+/[0-9A-Za-z._-]+/[0-9A-Za-z._-]+/[0-9A-Za-z._-]+$", m.source)) ? "registry" :
       "other"
     )
   }
@@ -60,12 +70,12 @@ locals {
   # --- git checkout location --------------------------------------------------
   # For `git::<url>//subdir`, modules.json Dir points at the SUBDIRECTORY while
   # the clone -- and therefore .git -- sits at the checkout root
-  # .terraform/modules/<Key>. Both are tried.
+  # <modules dir>/<Key>. Both are tried.
 
   git_dir_candidates = {
     for k, m in local.mods : k => distinct([
-      "${path.root}/${m.dir}/.git",
-      "${path.root}/.terraform/modules/${k}/.git",
+      "${m.dir}/.git",
+      "${local.modules_dir}/${k}/.git",
     ])
   }
 
@@ -150,13 +160,16 @@ locals {
   subdir = {
     for k, m in local.mods : k => (
       length(local.git_src_scheme[k]) > 1
-      ? try(split("//", local.git_src_scheme[k][1])[1], "n/a")
-      : try(split("//", local.git_src_scheme[k][0])[1], "n/a")
+      ? try(split("//", local.git_src_scheme[k][1])[1], local.na[k])
+      : try(split("//", local.git_src_scheme[k][0])[1], local.na[k])
     )
   }
 
-  git_package_key = {
+  # Registry modules are deduplicated the same way, so they get a key too: the
+  # address without its subdirectory, at the resolved version.
+  package_key = {
     for k, m in local.mods : k => (
+      local.source_type[k] == "registry" ? "${split("//", m.source)[0]}@${m.version}" :
       local.source_type[k] != "git" ? "" : join("@", [
         length(local.git_src_scheme[k]) > 1
         ? "${local.git_src_scheme[k][0]}://${split("//", local.git_src_scheme[k][1])[0]}"
@@ -166,20 +179,20 @@ locals {
     )
   }
 
-  git_shas_by_package = {
-    for pk, shas in { for k, pk in local.git_package_key : pk => local.git_sha_direct[k]... if pk != "" } :
+  shas_by_package = {
+    for pk, shas in { for k, pk in local.package_key : pk => local.git_sha_direct[k]... if pk != "" } :
     pk => try([for s in shas : s if s != ""][0], "")
   }
 
   git_sha_resolved = {
     for k, m in local.mods : k => try([
-      for s in [local.git_sha_direct[k], try(local.git_shas_by_package[local.git_package_key[k]], "")] : s if s != ""
+      for s in [local.git_sha_direct[k], try(local.shas_by_package[local.package_key[k]], "")] : s if s != ""
     ][0], "")
   }
 
-  # A registry module carries a commit only when the registry served it as a git
-  # clone rather than an archive; the version is its authoritative identity
-  # either way, so an archive-served module reports "n/a" rather than a failure.
+  # A registry module carries a commit only when it was fetched as a git clone
+  # rather than an archive; the version is its authoritative identity either
+  # way, so an archive-served module reports "n/a" rather than a failure.
   resolved_commit = {
     for k, m in local.mods : k => (
       local.source_type[k] == "local" ? "n/a" :
@@ -219,14 +232,14 @@ locals {
   # Same package, same ref -- so a sibling that kept its clone can classify the
   # ref for a caller whose checkout was deduplicated away, exactly as for the SHA.
   ref_types_by_package = {
-    for pk, ts in { for k, pk in local.git_package_key : pk => local.ref_type_direct[k]... if pk != "" } :
+    for pk, ts in { for k, pk in local.package_key : pk => local.ref_type_direct[k]... if pk != "" } :
     pk => try([for x in ts : x if x != "unknown"][0], "unknown")
   }
 
   ref_type = {
     for k, m in local.mods : k => (
       local.ref_type_direct[k] != "unknown" ? local.ref_type_direct[k] :
-      try(local.ref_types_by_package[local.git_package_key[k]], "unknown")
+      try(local.ref_types_by_package[local.package_key[k]], "unknown")
     )
   }
 
@@ -239,12 +252,12 @@ locals {
   # Terraform source: a README beside it is not part of the module, and hashing
   # everything makes the value unstable whenever a tool writes output into the
   # directory, because that output feeds back into the next hash.
-  content_patterns = ["**/*.tf", "**/*.tf.json", "**/*.tftpl", "**/*.tpl"]
+  content_patterns = ["**/*.tf", "**/*.tf.json", "**/*.tofu", "**/*.tofu.json", "**/*.tftpl", "**/*.tpl"]
 
   content_files = {
     for k, m in local.mods : k => sort(distinct(flatten([
       for pattern in local.content_patterns : [
-        for f in try(fileset("${path.root}/${m.dir}", pattern), []) : f
+        for f in try(fileset(m.dir, pattern), []) : f
         if !startswith(f, ".terraform/")
       ]
     ])))
@@ -254,7 +267,7 @@ locals {
     for k, m in local.mods : k => (
       length(local.content_files[k]) == 0 ? local.na[k] :
       sha256(join("\n", [
-        for f in local.content_files[k] : "${f}:${filesha256("${path.root}/${m.dir}/${f}")}"
+        for f in local.content_files[k] : "${f}:${filesha256("${m.dir}/${f}")}"
       ]))
     )
   }
@@ -265,11 +278,10 @@ locals {
       source_type      = local.source_type[k]
       declared_ref     = local.declared_ref[k]
       ref_type         = local.ref_type[k]
-      resolved_version = local.source_type[k] == "registry" ? (m.version != "" ? m.version : "unknown") : local.na[k]
+      resolved_version = local.source_type[k] == "registry" ? m.version : local.na[k]
       resolved_commit  = local.resolved_commit[k]
       subdir           = local.subdir[k]
       content_hash     = local.content_hash[k]
-      dir              = m.dir
     }
   }
 }
