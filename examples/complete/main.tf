@@ -15,7 +15,7 @@ terraform {
   }
 }
 
-# The module under test. Records everything below into state at apply time.
+# The module under test. Records everything below into state.
 module "version_manifest" {
   source = "../.."
 }
@@ -114,10 +114,19 @@ module "git_subdir_shared" {
 }
 
 # ---------------------------------------------------------------------------
+# Other sources
+# ---------------------------------------------------------------------------
+
+# An archive over https is neither registry, git nor local: source_type "other".
+module "https_archive" {
+  source = "https://codeload.github.com/cloudposse/terraform-null-label/tar.gz/refs/tags/0.25.0//terraform-null-label-0.25.0?archive=tar.gz"
+}
+
+# ---------------------------------------------------------------------------
 # Local filesystem sources
 # ---------------------------------------------------------------------------
 
-# Local path. Carries no version of any kind, so it is content-hashed.
+# Local path. Carries no version or commit; content_hash is its only identity.
 module "local_path" {
   source = "./modules/greeting"
 }

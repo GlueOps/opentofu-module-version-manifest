@@ -1,3 +1,24 @@
+run "record_shape" {
+  command = plan
+
+  assert {
+    condition     = module.manifest.manifest.schema.major == 2
+    error_message = "schema.major must be 2"
+  }
+
+  assert {
+    condition     = sort(keys(module.manifest.manifest)) == tolist(["modules", "producer", "providers", "schema", "workspace"])
+    error_message = "unexpected top-level keys in the record"
+  }
+
+  assert {
+    condition = sort(keys(module.manifest.manifest.modules["tag"])) == tolist([
+      "content_hash", "declared_ref", "ref_type", "resolved_commit", "resolved_version", "source", "source_type", "subdir",
+    ])
+    error_message = "unexpected keys in a module entry"
+  }
+}
+
 run "git_sources" {
   command = plan
 
@@ -68,9 +89,14 @@ run "local_source" {
     error_message = "local: a local module has no commit"
   }
 
+  # The algorithm the README specifies, recomputed. extra.tofu is hashed on
+  # every version, including those that do not load .tofu files.
   assert {
-    condition     = module.manifest.manifest.modules["local"].content_hash != "n/a"
-    error_message = "local: content_hash missing"
+    condition = module.manifest.manifest.modules["local"].content_hash == sha256(join("\n", [
+      "extra.tofu:${filesha256("modules/local/extra.tofu")}",
+      "main.tf:${filesha256("modules/local/main.tf")}",
+    ]))
+    error_message = "local: content_hash does not match the documented algorithm"
   }
 }
 
@@ -85,5 +111,10 @@ run "providers" {
   assert {
     condition     = module.manifest.manifest.providers["registry.opentofu.org/hashicorp/null"].constraints == "3.2.4"
     error_message = "provider constraints must come from the lock file"
+  }
+
+  assert {
+    condition     = sort(keys(module.manifest.manifest.providers["registry.opentofu.org/hashicorp/null"])) == tolist(["constraints", "version"])
+    error_message = "unexpected keys in a provider entry"
   }
 }
