@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+# Read-only on purpose: the tests download and run third-party provider and
+# module code, which must not happen in a job holding a token that can push.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tofu: ["1.6.3", "1.13.11"] # the version floor and the current release
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - run: ./scripts/test.sh "${{ matrix.tofu }}"
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - run: ./scripts/docs.sh
+
+      - name: Verify README.md is up to date
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::README.md is out of date. Run ./scripts/docs.sh and commit the result."
+            git status --porcelain
+            git diff
+            exit 1
+          fi

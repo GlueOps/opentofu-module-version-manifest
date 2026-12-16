@@ -1,0 +1,1 @@
+output "rev" { value = "local" }

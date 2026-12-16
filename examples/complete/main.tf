@@ -1,9 +1,6 @@
 # A deliberately exhaustive example: every module source shape this module can
 # encounter, using only public, credential-free sources so `tofu apply` needs no
 # secrets. Nothing here creates cloud infrastructure.
-#
-# Regenerate the committed manifest.json / terraform.tfstate with:
-#   ./scripts/generate-example.sh
 
 terraform {
   required_version = ">= 1.6.0"
