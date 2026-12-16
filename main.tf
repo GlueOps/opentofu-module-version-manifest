@@ -3,7 +3,7 @@ locals {
     # Compatibility contract, see "Schema compatibility" in the README.
     # major increments on any breaking change; minor on additive change only.
     schema = {
-      major = 1
+      major = 2
       minor = 0
     }
 
@@ -14,18 +14,6 @@ locals {
     # The only deployment identity available to configuration. Without it, two
     # workspaces of the same root module produce byte-identical manifests.
     workspace = terraform.workspace
-
-    root_config = {
-      files       = local.root_file_hashes
-      fingerprint = local.root_fingerprint
-      git_commit  = local.root_git_commit
-      git_branch  = local.root_git_branch
-
-      # Structurally unknowable here: cleanliness cannot be derived from git's
-      # plumbing files without running `git status`. Compare `fingerprint`
-      # against the tree at `git_commit` instead.
-      git_dirty = "unknown"
-    }
 
     providers = local.providers_out
     modules   = local.modules_out
